@@ -1,6 +1,6 @@
 /*
  * DISTRHO Plugin Framework (DPF)
- * Copyright (C) 2012-2025 Filipe Coelho <falktx@falktx.com>
+ * Copyright (C) 2012-2026 Filipe Coelho <falktx@falktx.com>
  *
  * Permission to use, copy, modify, and/or distribute this software for any purpose with
  * or without fee is hereby granted, provided that the above copyright notice and this
@@ -58,13 +58,15 @@ public:
     void setActive(bool active, bool sendCallback) noexcept;
 
     bool isChecked() const noexcept;
-    void setChecked(bool checked, bool sendCallback) noexcept;
+    bool setChecked(bool checked, bool sendCallback) noexcept;
 
     bool isCheckable() const noexcept;
     void setCheckable(bool checkable) noexcept;
 
     bool isEnabled() const noexcept;
     void setEnabled(bool enabled, bool appliesToEventInput = true) noexcept;
+
+    bool isHovered() const noexcept;
 
     Point<double> getLastClickPosition() const noexcept;
     Point<double> getLastMotionPosition() const noexcept;
@@ -101,7 +103,6 @@ public:
         Both
     };
 
-    // NOTE hover not implemented yet
     enum State {
         kKnobStateDefault = 0x0,
         kKnobStateHover = 0x1,
@@ -126,6 +127,8 @@ public:
 
     bool isEnabled() const noexcept;
     void setEnabled(bool enabled, bool appliesToEventInput = true) noexcept;
+
+    bool isHovered() const noexcept;
 
     // if setStep(1) has been called before, this returns true
     bool isInteger() const noexcept;
@@ -158,6 +161,8 @@ public:
     void setOrientation(Orientation orientation) noexcept;
 
     void setCallback(Callback* callback) noexcept;
+    void setResetModifier(Modifier mod) noexcept;
+    void setSlowModifier(Modifier mod) noexcept;
 
     // default 200, higher means slower
     void setMouseDeceleration(float accel) noexcept;
@@ -168,6 +173,9 @@ public:
 
 protected:
     State getState() const noexcept;
+    void clearState() noexcept;
+
+    virtual void stateChanged(State state, State oldState);
 
 private:
     struct PrivateData;

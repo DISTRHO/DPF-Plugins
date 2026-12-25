@@ -276,7 +276,7 @@ void Window::setSize(uint width, uint height)
     {
         PuglArea area = puglGetSizeHint(pData->view, PUGL_FIXED_ASPECT);
 
-        if (pData->autoScaling && d_isNotEqual(scaleFactor, 1.0))
+        if (pData->autoScaling && d_isNotEqual<double>(scaleFactor, 1.0))
         {
             area.width = d_roundToUnsignedInt(area.width * scaleFactor);
             area.height = d_roundToUnsignedInt(area.height * scaleFactor);
@@ -311,7 +311,7 @@ void Window::setSize(uint width, uint height)
     }
     else
     {
-        if (pData->autoScaling && d_isNotEqual(scaleFactor, 1.0))
+        if (pData->autoScaling && d_isNotEqual<double>(scaleFactor, 1.0))
         {
             width = d_roundToUnsignedInt(width * scaleFactor);
             height = d_roundToUnsignedInt(height * scaleFactor);
@@ -379,7 +379,11 @@ const void* Window::getClipboard(size_t& dataSize)
 bool Window::setClipboard(const char* const mimeType, const void* const data, const size_t dataSize)
 {
     return pData->view != nullptr
-        && puglSetClipboard(pData->view, mimeType != nullptr ? mimeType : "text/plain", data, dataSize) == PUGL_SUCCESS;
+        && puglSetClipboard(pData->view,
+                            PUGL_CLIPBOARD_GENERAL,
+                            mimeType != nullptr ? mimeType : "text/plain",
+                            data,
+                            dataSize) == PUGL_SUCCESS;
 }
 
 bool Window::setCursor(const MouseCursor cursor)
@@ -441,7 +445,7 @@ void Window::enableInternalScalingWithSize(uint baseWidth, uint baseHeight, cons
 
     const double scaleFactor = pData->scaleFactor;
 
-    if (d_isNotEqual(scaleFactor, 1.0))
+    if (d_isNotEqual<double>(scaleFactor, 1.0))
     {
         baseWidth = d_roundToUnsignedInt(baseWidth * scaleFactor);
         baseHeight = d_roundToUnsignedInt(baseHeight * scaleFactor);
@@ -602,13 +606,13 @@ std::vector<ClipboardDataOffer> Window::getClipboardDataOfferTypes()
     if (pData->view == nullptr)
         return offerTypes;
 
-    if (const uint32_t numTypes = puglGetNumClipboardTypes(pData->view))
+    if (const uint32_t numTypes = puglGetNumClipboardTypes(pData->view, PUGL_CLIPBOARD_GENERAL))
     {
         offerTypes.reserve(numTypes);
 
-        for (uint32_t i=0; i<numTypes; ++i)
+        for (uint32_t i = 0; i < numTypes; ++i)
         {
-            const ClipboardDataOffer offer = { i + 1, puglGetClipboardType(pData->view, i) };
+            const ClipboardDataOffer offer = { i + 1, puglGetClipboardType(pData->view, PUGL_CLIPBOARD_GENERAL, i) };
             offerTypes.push_back(offer);
         }
     }
@@ -633,6 +637,10 @@ uint32_t Window::onClipboardDataOffer()
 bool Window::onClose()
 {
     return true;
+}
+
+void Window::onCrossing(bool, CrossingMode)
+{
 }
 
 void Window::onFocus(bool, CrossingMode)

@@ -1,4 +1,4 @@
-// Copyright 2012-2023 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // Copyright 2017 Hanspeter Portner <dev@open-music-kontrollers.ch>
 // SPDX-License-Identifier: ISC
 
@@ -26,6 +26,11 @@ typedef NSUInteger NSEventSubtype;
 
 #ifndef __MAC_10_12
 typedef NSUInteger NSWindowStyleMask;
+#else
+#define NSClosableWindowMask NSWindowStyleMaskClosable
+#define NSMiniaturizableWindowMask NSWindowStyleMaskMiniaturizable
+#define NSResizableWindowMask NSWindowStyleMaskResizable
+#define NSTitledWindowMask NSWindowStyleMaskTitled
 #endif
 
 typedef struct {
@@ -299,7 +304,7 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
   NSMutableDictionary*       userTimers;
   id<NSDraggingInfo>         dragSource;
   NSDragOperation            dragOperation;
-  size_t                     dragTypeIndex;
+  size_t                     acceptedDragTypeIndex;
   NSString*                  droppedUriList;
   bool                       reshaped;
 }
@@ -360,6 +365,106 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 - (void)setReshaped
 {
   reshaped = true;
+}
+
+/* NSDraggingDestination */
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender
+{
+  dragSource     = sender;
+  dragOperation  = NSDragOperationNone;
+  droppedUriList = nil;
+
+  const NSPoint            wloc  = [sender draggingLocation];
+  const PuglDataOfferEvent offer = {
+    PUGL_DATA_OFFER,
+    0,
+    mach_absolute_time() / 1e9,
+    wloc.x,
+    wloc.y,
+    PUGL_CLIPBOARD_DRAG,
+  };
+
+  PuglEvent offerEvent;
+  offerEvent.offer = offer;
+  puglDispatchEvent(puglview, &offerEvent);
+  return self->dragOperation;
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender
+{
+  assert(dragSource == sender);
+
+  const NSPoint            wloc  = [sender draggingLocation];
+  const PuglDataOfferEvent offer = {
+    PUGL_DATA_OFFER,
+    0,
+    mach_absolute_time() / 1e9,
+    wloc.x,
+    wloc.y,
+    PUGL_CLIPBOARD_DRAG,
+  };
+
+  PuglEvent offerEvent;
+  offerEvent.offer = offer;
+  puglDispatchEvent(puglview, &offerEvent);
+  return self->dragOperation;
+}
+
+- (void)draggingEnded:(id<NSDraggingInfo>)sender
+{
+  NSPasteboard* const pasteboard = [sender draggingPasteboard];
+  const NSPoint       wloc       = [sender draggingLocation];
+
+  const NSArray<NSPasteboardType>* const types = [pasteboard types];
+  if (acceptedDragTypeIndex >= [types count]) {
+    return;
+  }
+
+  NSString* const uti = [types objectAtIndex:acceptedDragTypeIndex];
+  if ([uti isEqualToString:@"public.file-url"] ||
+      [uti isEqualToString:@"com.apple.pasteboard.promised-file-url"]) {
+    // Convert file URI items into a single text/uri-list
+    droppedUriList = [NSString string];
+    for (const NSPasteboardItem* item in [pasteboard pasteboardItems]) {
+      NSString* const value = [item stringForType:uti];
+      if (!value) {
+        continue;
+      }
+
+      NSURL* const      idUri   = [NSURL URLWithString:value];
+      const char* const pathRep = [idUri fileSystemRepresentation];
+      NSString* const   path    = [NSString stringWithUTF8String:pathRep];
+      NSString* const   pathUri = [[NSURL fileURLWithPath:path] absoluteString];
+
+      droppedUriList = [droppedUriList stringByAppendingString:pathUri];
+      droppedUriList = [droppedUriList stringByAppendingFormat:@"\n"];
+    }
+  }
+
+  const PuglDataEvent data = {
+    PUGL_DATA,
+    0,
+    mach_absolute_time() / 1e9,
+    wloc.x,
+    wloc.y,
+    PUGL_CLIPBOARD_DRAG,
+    (uint32_t)acceptedDragTypeIndex,
+  };
+
+  PuglEvent dataEvent;
+  dataEvent.data = data;
+  puglDispatchEvent(puglview, &dataEvent);
+
+  dragSource = nil;
+}
+
+- (void)concludeDragOperation:(id<NSDraggingInfo>)sender
+{
+  assert(dragSource == sender);
+  dragSource            = nil;
+  dragOperation         = NSDragOperationPrivate;
+  acceptedDragTypeIndex = UINT32_MAX;
 }
 
 static uint32_t
@@ -726,6 +831,8 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
   puglDispatchEvent(puglview, &releaseEvent);
 }
 
+/* NSTextInputClient */
+
 - (BOOL)hasMarkedText
 {
   return [markedText length] > 0;
@@ -851,27 +958,33 @@ flagDiffers(const uint32_t lhs, const uint32_t rhs, const uint32_t mask)
 - (void)flagsChanged:(NSEvent*)event
 {
   const uint32_t mods    = getModifiers(event);
+  PuglEventType  type    = PUGL_NOTHING;
   PuglKey        special = PUGL_KEY_NONE;
 
   const uint16_t keyCode = [event keyCode];
   if (flagDiffers(mods, puglview->impl->mods, PUGL_MOD_SHIFT)) {
     special = (keyCode == 0x3C) ? PUGL_KEY_SHIFT_R : PUGL_KEY_SHIFT_L;
+    type    = (mods & PUGL_MOD_SHIFT) ? PUGL_KEY_PRESS : PUGL_KEY_RELEASE;
   } else if (flagDiffers(mods, puglview->impl->mods, PUGL_MOD_CTRL)) {
     special = (keyCode == 0x3E) ? PUGL_KEY_CTRL_R : PUGL_KEY_CTRL_L;
+    type    = (mods & PUGL_MOD_CTRL) ? PUGL_KEY_PRESS : PUGL_KEY_RELEASE;
   } else if (flagDiffers(mods, puglview->impl->mods, PUGL_MOD_ALT)) {
     special = (keyCode == 0x3D) ? PUGL_KEY_ALT_R : PUGL_KEY_ALT_L;
+    type    = (mods & PUGL_MOD_ALT) ? PUGL_KEY_PRESS : PUGL_KEY_RELEASE;
   } else if (flagDiffers(mods, puglview->impl->mods, PUGL_MOD_SUPER)) {
     special = PUGL_KEY_SUPER_L; // Left and right command are identical
+    type    = (mods & PUGL_MOD_SUPER) ? PUGL_KEY_PRESS : PUGL_KEY_RELEASE;
   } else if (flagDiffers(mods, puglview->impl->mods, PUGL_MOD_CAPS_LOCK)) {
     special = PUGL_KEY_CAPS_LOCK;
+    type =
+      ([event type] == NSEventTypeKeyUp) ? PUGL_KEY_RELEASE : PUGL_KEY_PRESS;
   }
 
   if (special != 0) {
-    const NSPoint wloc    = [self eventLocation:event];
-    const NSPoint rloc    = [NSEvent mouseLocation];
-    const bool    release = [event type] == NSEventTypeKeyUp;
+    const NSPoint wloc = [self eventLocation:event];
+    const NSPoint rloc = [NSEvent mouseLocation];
 
-    const PuglKeyEvent ev = {release ? PUGL_KEY_RELEASE : PUGL_KEY_PRESS,
+    const PuglKeyEvent ev = {type,
                              0U,
                              [event timestamp],
                              wloc.x,
@@ -1141,7 +1254,7 @@ puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
   return PUGL_SUCCESS;
 }
 
-PuglStatus
+static PuglStatus
 puglUpdateSizeHints(PuglView* const view)
 {
   for (unsigned i = 0U; i < PUGL_NUM_SIZE_HINTS; ++i) {
@@ -1325,6 +1438,11 @@ puglRealize(PuglView* view)
   }
 
   [impl->wrapperView updateTrackingAreas];
+
+  impl->wrapperView->acceptedDragTypeIndex = UINT32_MAX;
+  if (impl->registeredDropTypes) {
+    [impl->wrapperView registerForDraggedTypes:view->impl->registeredDropTypes];
+  }
 
   return puglDispatchSimpleEvent(view, PUGL_REALIZE);
 }
@@ -1695,15 +1813,16 @@ puglGetNativeView(const PuglView* view)
 }
 
 PuglStatus
-puglViewStringChanged(PuglView* const      view,
-                      const PuglStringHint key,
-                      const char* const    value)
+puglApplyViewString(PuglView* const      view,
+                    const PuglStringHint key,
+                    const char* const    value)
 {
   if (!view->impl->window) {
     return PUGL_SUCCESS;
   }
 
   switch (key) {
+  case PUGL_APPLICATION_NAME:
   case PUGL_CLASS_NAME:
     return PUGL_UNSUPPORTED;
 
@@ -1805,6 +1924,66 @@ puglSetTransientParent(PuglView* view, PuglNativeView parent)
   return PUGL_FAILURE;
 }
 
+static void
+addRegisteredDropType(PuglView* const view, NSString* uti)
+{
+  if (!view->impl->registeredDropTypes) {
+    view->impl->registeredDropTypes = [[NSMutableArray alloc] init];
+  }
+
+  [view->impl->registeredDropTypes addObject:uti];
+}
+
+PuglStatus
+puglRegisterDropType(PuglView* const view, const char* const type)
+{
+  PuglWrapperView* const wrapper = view->impl->wrapperView;
+
+  CFStringRef mimeType =
+    CFStringCreateWithCString(NULL, type, kCFStringEncodingUTF8);
+
+  // First register any types in the internal map that map to this MIME type
+  bool registered = false;
+  for (const Datatype* datatype = datatypes; datatype->mimeType; ++datatype) {
+    if (!strcmp(type, datatype->mimeType)) {
+      NSString* uti = [NSString stringWithUTF8String:datatype->uti];
+
+      addRegisteredDropType(view, uti);
+      registered = true;
+    }
+  }
+
+  // Try to get the UTI from the system
+  if (!registered) {
+    NSString* uti = utiForMimeType((__bridge NSString*)mimeType);
+    if (uti) {
+      addRegisteredDropType(view, uti);
+    }
+  }
+
+  if (wrapper) {
+    [wrapper registerForDraggedTypes:view->impl->registeredDropTypes];
+  }
+
+  return PUGL_SUCCESS;
+}
+
+static NSPasteboard*
+getPasteboard(const PuglView* const view, const PuglClipboard clipboard)
+{
+  (void)view;
+
+  if (clipboard == PUGL_CLIPBOARD_GENERAL) {
+    return [NSPasteboard generalPasteboard];
+  }
+
+  if (clipboard == PUGL_CLIPBOARD_DRAG && view->impl->wrapperView->dragSource) {
+    return [view->impl->wrapperView->dragSource draggingPasteboard];
+  }
+
+  return NULL;
+}
+
 PuglStatus
 puglPaste(PuglView* const view)
 {
@@ -1812,6 +1991,9 @@ puglPaste(PuglView* const view)
     PUGL_DATA_OFFER,
     0U,
     puglGetTime(view->world),
+    0.0,
+    0.0,
+    PUGL_CLIPBOARD_GENERAL,
   };
 
   PuglEvent offerEvent;
@@ -1821,18 +2003,20 @@ puglPaste(PuglView* const view)
 }
 
 uint32_t
-puglGetNumClipboardTypes(const PuglView* PUGL_UNUSED(view))
+puglGetNumClipboardTypes(const PuglView* const view,
+                         const PuglClipboard   clipboard)
 {
-  NSPasteboard* const pasteboard = [NSPasteboard generalPasteboard];
+  NSPasteboard* const pasteboard = getPasteboard(view, clipboard);
 
-  return pasteboard ? (uint32_t)[[pasteboard types] count] : 0;
+  return pasteboard ? (uint32_t)[[pasteboard types] count] : 0U;
 }
 
 const char*
-puglGetClipboardType(const PuglView* PUGL_UNUSED(view),
-                     const uint32_t  typeIndex)
+puglGetClipboardType(const PuglView* const view,
+                     const PuglClipboard   clipboard,
+                     const uint32_t        typeIndex)
 {
-  NSPasteboard* const pasteboard = [NSPasteboard generalPasteboard];
+  NSPasteboard* const pasteboard = getPasteboard(view, clipboard);
   if (!pasteboard) {
     return NULL;
   }
@@ -1849,15 +2033,40 @@ puglGetClipboardType(const PuglView* PUGL_UNUSED(view),
   return mimeType ? [mimeType UTF8String] : [uti UTF8String];
 }
 
+static NSDragOperation
+getDragOperation(const PuglDataAction action)
+{
+  switch (action) {
+  case PUGL_DATA_ACTION_COPY:
+    return NSDragOperationCopy;
+  case PUGL_DATA_ACTION_LINK:
+    return NSDragOperationLink;
+  case PUGL_DATA_ACTION_MOVE:
+    return NSDragOperationMove;
+  case PUGL_DATA_ACTION_PRIVATE:
+    break;
+  }
+
+  return NSDragOperationPrivate;
+}
+
 PuglStatus
 puglAcceptOffer(PuglView* const                 view,
-                const PuglDataOfferEvent* const PUGL_UNUSED(offer),
-                const uint32_t                  typeIndex)
+                const PuglDataOfferEvent* const offer,
+                const uint32_t                  typeIndex,
+                const PuglDataAction            action,
+                const int                       regionX,
+                const int                       regionY,
+                const unsigned                  regionWidth,
+                const unsigned                  regionHeight)
 {
+  (void)regionWidth;
+  (void)regionHeight;
+
   PuglWrapperView* const wrapper    = view->impl->wrapperView;
-  NSPasteboard* const    pasteboard = [NSPasteboard generalPasteboard];
+  NSPasteboard* const    pasteboard = getPasteboard(view, offer->clipboard);
   if (!pasteboard) {
-    return PUGL_UNKNOWN_ERROR;
+    return PUGL_BAD_PARAMETER;
   }
 
   const NSArray<NSPasteboardType>* const types = [pasteboard types];
@@ -1865,25 +2074,33 @@ puglAcceptOffer(PuglView* const                 view,
     return PUGL_BAD_PARAMETER;
   }
 
-  wrapper->dragOperation = NSDragOperationCopy;
-  wrapper->dragTypeIndex = typeIndex;
+  wrapper->dragOperation         = getDragOperation(action);
+  wrapper->acceptedDragTypeIndex = typeIndex;
 
   const double        now  = puglGetTime(view->world);
-  const PuglDataEvent data = {PUGL_DATA, 0U, now, typeIndex};
+  const PuglDataEvent data = {PUGL_DATA,
+                              0U,
+                              now,
+                              (double)regionX,
+                              (double)regionY,
+                              offer->clipboard,
+                              (uint32_t)typeIndex};
 
   PuglEvent dataEvent;
   dataEvent.data = data;
-  return puglDispatchEvent(view, &dataEvent);
+  puglDispatchEvent(view, &dataEvent);
+  return PUGL_SUCCESS;
 }
 
 const void*
-puglGetClipboard(PuglView* const view,
-                 const uint32_t  typeIndex,
-                 size_t* const   len)
+puglGetClipboard(PuglView* const     view,
+                 const PuglClipboard clipboard,
+                 const uint32_t      typeIndex,
+                 size_t* const       len)
 {
   *len = 0;
 
-  NSPasteboard* const pasteboard = [NSPasteboard generalPasteboard];
+  NSPasteboard* const pasteboard = getPasteboard(view, clipboard);
   if (!pasteboard) {
     return NULL;
   }
@@ -1967,20 +2184,23 @@ puglSetCursor(PuglView* view, PuglCursor cursor)
 }
 
 PuglStatus
-puglSetClipboard(PuglView*         PUGL_UNUSED(view),
-                 const char* const type,
-                 const void* const data,
-                 const size_t      len)
+puglSetClipboard(PuglView*           PUGL_UNUSED(view),
+                 const PuglClipboard clipboard,
+                 const char* const   type,
+                 const void* const   data,
+                 const size_t        len)
 {
-  NSPasteboard* const pasteboard = [NSPasteboard generalPasteboard];
-  NSString* const     mimeType   = [NSString stringWithUTF8String:type];
-  NSString* const     uti        = utiForMimeType(mimeType);
-  NSData* const       blob       = [NSData dataWithBytes:data length:len];
+  if (clipboard == PUGL_CLIPBOARD_GENERAL) {
+    NSPasteboard* const pasteboard = [NSPasteboard generalPasteboard];
+    NSString* const     mimeType   = [NSString stringWithUTF8String:type];
+    NSString* const     uti        = utiForMimeType(mimeType);
+    NSData* const       blob       = [NSData dataWithBytes:data length:len];
 
-  [pasteboard declareTypes:[NSArray arrayWithObjects:uti, nil] owner:nil];
+    [pasteboard declareTypes:[NSArray arrayWithObjects:uti, nil] owner:nil];
 
-  if ([pasteboard setData:blob forType:uti]) {
-    return PUGL_SUCCESS;
+    if ([pasteboard setData:blob forType:uti]) {
+      return PUGL_SUCCESS;
+    }
   }
 
   return PUGL_FAILURE;

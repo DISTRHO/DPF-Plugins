@@ -101,7 +101,7 @@ struct ClapEventQueue
 
         ~Queue()
         {
-            delete[] events;
+            std::free(events);
         }
 
         void addEventFromUI(const Event& event)
@@ -135,6 +135,7 @@ struct ClapEventQueue
   #if DISTRHO_PLUGIN_WANT_STATE
     StringMap fStateMap;
    #if DISTRHO_PLUGIN_HAS_UI
+    bool* fNeededUiSends;
     virtual void setStateFromUI(const char* key, const char* value) = 0;
    #endif
   #endif
@@ -786,10 +787,24 @@ public:
        #endif
 
        #if DISTRHO_PLUGIN_WANT_STATE
-        for (uint32_t i=0, count=fPlugin.getStateCount(); i<count; ++i)
+        if (const uint32_t count = fPlugin.getStateCount())
         {
-            const String& dkey(fPlugin.getStateKey(i));
-            fStateMap[dkey] = fPlugin.getStateDefaultValue(i);
+           #if DISTRHO_PLUGIN_HAS_UI
+            fNeededUiSends = new bool[count];
+            std::memset(fNeededUiSends, 0, sizeof(bool) * count);
+           #endif
+
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const String& dkey(fPlugin.getStateKey(i));
+                fStateMap[dkey] = fPlugin.getStateDefaultValue(i);
+            }
+        }
+        else
+        {
+           #if DISTRHO_PLUGIN_HAS_UI
+            fNeededUiSends = nullptr;
+           #endif
         }
        #endif
 
@@ -801,6 +816,17 @@ public:
        #endif
        #if DISTRHO_PLUGIN_NUM_INPUTS != 0 && DISTRHO_PLUGIN_NUM_OUTPUTS != 0
         fillInBusInfoPairs();
+       #endif
+    }
+
+    ~PluginCLAP() override
+    {
+       #if DISTRHO_PLUGIN_HAS_UI && DISTRHO_PLUGIN_WANT_STATE
+        if (fNeededUiSends != nullptr)
+        {
+            delete[] fNeededUiSends;
+            fNeededUiSends = nullptr;
+        }
        #endif
     }
 
@@ -845,7 +871,6 @@ public:
             fMidiEventCount = 0;
            #endif
             fPlugin.setParameterValue(fResetParameterIndex, 1.f);
-            fPlugin.setParameterValue(fResetParameterIndex, 0.f);
         }
         else
         {
@@ -985,17 +1010,24 @@ public:
                 {
                     const clap_event_header_t* const event = inputEvents->get(inputEvents, i);
 
+                    if (event->space_id != CLAP_CORE_EVENT_SPACE_ID)
+                        continue;
+
                     switch (event->type)
                     {
                     case CLAP_EVENT_NOTE_ON:
                        #if DISTRHO_PLUGIN_WANT_MIDI_INPUT
                         // BUG: even though we only report CLAP_NOTE_DIALECT_MIDI as supported, Bitwig sends us this anyway
+                        DISTRHO_SAFE_ASSERT_UINT2_BREAK(event->size == sizeof(clap_event_note_t),
+                                                        event->size, sizeof(clap_event_note_t));
                         addNoteEvent(reinterpret_cast<const clap_event_note_t*>(event), true);
                        #endif
                         break;
                     case CLAP_EVENT_NOTE_OFF:
                        #if DISTRHO_PLUGIN_WANT_MIDI_INPUT
                         // BUG: even though we only report CLAP_NOTE_DIALECT_MIDI as supported, Bitwig sends us this anyway
+                        DISTRHO_SAFE_ASSERT_UINT2_BREAK(event->size == sizeof(clap_event_note_t),
+                                                        event->size, sizeof(clap_event_note_t));
                         addNoteEvent(reinterpret_cast<const clap_event_note_t*>(event), false);
                        #endif
                         break;
@@ -1006,8 +1038,7 @@ public:
                     case CLAP_EVENT_PARAM_VALUE:
                         DISTRHO_SAFE_ASSERT_UINT2_BREAK(event->size == sizeof(clap_event_param_value_t),
                                                         event->size, sizeof(clap_event_param_value_t));
-                        if (event->space_id == 0)
-                            setParameterValueFromEvent(reinterpret_cast<const clap_event_param_value_t*>(event));
+                        setParameterValueFromEvent(reinterpret_cast<const clap_event_param_value_t*>(event));
                         break;
                     case CLAP_EVENT_PARAM_MOD:
                     case CLAP_EVENT_PARAM_GESTURE_BEGIN:
@@ -1129,6 +1160,34 @@ public:
 
     void onMainThread()
     {
+       #if DISTRHO_PLUGIN_HAS_UI && DISTRHO_PLUGIN_WANT_STATE
+        ClapUI* const ui = fUI.get();
+
+        for (uint32_t i = 0, count = fPlugin.getStateCount(); i < count; ++i)
+        {
+            if (! fNeededUiSends[i])
+                continue;
+            fNeededUiSends[i] = false;
+
+            if (ui == nullptr)
+                continue;
+
+            const String& curKey(fPlugin.getStateKey(i));
+
+            for (StringMap::const_iterator cit = fStateMap.begin(), cite = fStateMap.end(); cit != cite; ++cit)
+            {
+                const String& key(cit->first);
+
+                if (curKey != key)
+                    continue;
+
+                const String& value(cit->second);
+
+                ui->setStateFromPlugin(key, value);
+            }
+        }
+       #endif
+
        #if DISTRHO_PLUGIN_WANT_LATENCY
         reportLatencyChangeIfNeeded();
        #endif
@@ -1139,14 +1198,16 @@ public:
 
     uint32_t getParameterCount() const
     {
-        return fPlugin.getParameterCount();
+        return fPlugin.getParameterCount() - (fResetParameterIndex != UINT32_MAX ? 1 : 0);
     }
 
     bool getParameterInfo(const uint32_t index, clap_param_info_t* const info) const
     {
-        const ParameterRanges& ranges(fPlugin.getParameterRanges(index));
+        const clap_id paramId = index + (index >= fResetParameterIndex ? 1 : 0);
 
-        switch (fPlugin.getParameterDesignation(index))
+        const ParameterRanges& ranges(fPlugin.getParameterRanges(paramId));
+
+        switch (fPlugin.getParameterDesignation(paramId))
         {
         case kParameterDesignationBypass:
             info->flags = CLAP_PARAM_IS_STEPPED|CLAP_PARAM_IS_BYPASS|CLAP_PARAM_IS_AUTOMATABLE;
@@ -1154,13 +1215,14 @@ public:
             std::strcpy(info->module, "dpf_bypass");
             break;
         case kParameterDesignationReset:
+            // NOTE should never happen!
             info->flags = CLAP_PARAM_IS_STEPPED|CLAP_PARAM_IS_READONLY;
             std::strcpy(info->name, "Reset");
             std::strcpy(info->module, "dpf_reset");
             break;
         default:
-            const uint32_t hints = fPlugin.getParameterHints(index);
-            const uint32_t groupId = fPlugin.getParameterGroupId(index);
+            const uint32_t hints = fPlugin.getParameterHints(paramId);
+            const uint32_t groupId = fPlugin.getParameterGroupId(paramId);
 
             info->flags = 0;
             if (hints & kParameterIsOutput)
@@ -1171,14 +1233,18 @@ public:
             if (hints & (kParameterIsBoolean|kParameterIsInteger))
                 info->flags |= CLAP_PARAM_IS_STEPPED;
 
-            d_strncpy(info->name, fPlugin.getParameterName(index), CLAP_NAME_SIZE);
+            if (hints & kParameterIsHidden)
+                info->flags |= CLAP_PARAM_IS_HIDDEN;
+
+            d_strncpy(info->name, fPlugin.getParameterName(paramId), CLAP_NAME_SIZE);
 
             uint wrtn;
             if (groupId != kPortGroupNone)
             {
                 const PortGroupWithId& portGroup(fPlugin.getPortGroupById(groupId));
-                strncpy(info->module, portGroup.symbol, CLAP_PATH_SIZE / 2);
-                info->module[CLAP_PATH_SIZE / 2] = '\0';
+                d_strncpy(info->module, portGroup.name, CLAP_PATH_SIZE / 2);
+                for (char* sep = std::strchr(info->module, '/'); sep != nullptr; sep = std::strchr(sep, '/'))
+                    *sep++ = '\\';
                 wrtn = std::strlen(info->module);
                 info->module[wrtn++] = '/';
             }
@@ -1187,11 +1253,11 @@ public:
                 wrtn = 0;
             }
 
-            d_strncpy(info->module + wrtn, fPlugin.getParameterSymbol(index), CLAP_PATH_SIZE - wrtn);
+            d_strncpy(info->module + wrtn, fPlugin.getParameterSymbol(paramId), CLAP_PATH_SIZE - wrtn);
             break;
         }
 
-        info->id = index;
+        info->id = paramId;
         info->cookie = nullptr;
         info->min_value = ranges.min;
         info->max_value = ranges.max;
@@ -1199,17 +1265,17 @@ public:
         return true;
     }
 
-    bool getParameterValue(const clap_id param_id, double* const value) const
+    bool getParameterValue(const clap_id paramId, double* const value) const
     {
-        *value = fPlugin.getParameterValue(param_id);
+        *value = fPlugin.getParameterValue(paramId);
         return true;
     }
 
-    bool getParameterStringForValue(const clap_id param_id, double value, char* const display, const uint32_t size) const
+    bool getParameterStringForValue(const clap_id paramId, double value, char* const display, const uint32_t size) const
     {
-        const ParameterEnumerationValues& enumValues(fPlugin.getParameterEnumValues(param_id));
-        const ParameterRanges& ranges(fPlugin.getParameterRanges(param_id));
-        const uint32_t hints = fPlugin.getParameterHints(param_id);
+        const ParameterEnumerationValues& enumValues(fPlugin.getParameterEnumValues(paramId));
+        const ParameterRanges& ranges(fPlugin.getParameterRanges(paramId));
+        const uint32_t hints = fPlugin.getParameterHints(paramId);
 
         if (hints & kParameterIsBoolean)
         {
@@ -1230,18 +1296,21 @@ public:
             }
         }
 
-        if (hints & kParameterIsInteger)
-            snprintf_i32(display, value, size);
-        else
-            snprintf_f32(display, value, size);
+        const String& unit = fPlugin.getParameterUnit(paramId);
+        const char spacer = unit.isNotEmpty() ? ' ' : '\0';
 
+        if (hints & kParameterIsInteger)
+            std::snprintf(display, size - 1, "%d%c%s", static_cast<int>(value), spacer, unit.buffer());
+        else
+            std::snprintf(display, size - 1, "%f%c%s", value, spacer, unit.buffer());
+
+        display[size - 1] = '\0';
         return true;
     }
 
-    bool getParameterValueForString(const clap_id param_id, const char* const display, double* const value) const
+    bool getParameterValueForString(const clap_id paramId, const char* const display, double* const value) const
     {
-        const ParameterEnumerationValues& enumValues(fPlugin.getParameterEnumValues(param_id));
-        const bool isInteger = fPlugin.isParameterInteger(param_id);
+        const ParameterEnumerationValues& enumValues(fPlugin.getParameterEnumValues(paramId));
 
         for (uint32_t i=0; i < enumValues.count; ++i)
         {
@@ -1252,7 +1321,7 @@ public:
             }
         }
 
-        if (isInteger)
+        if (fPlugin.isParameterInteger(paramId))
             *value = std::atoi(display);
         else
             *value = std::atof(display);
@@ -1262,8 +1331,11 @@ public:
 
     void flushParameters(const clap_input_events_t* const in,
                          const clap_output_events_t* const out,
-                         const uint32_t frameOffset)
+                         const uint32_t frameOffset = 0)
     {
+        if (fResetParameterIndex != UINT32_MAX && d_isNotZero(fPlugin.getParameterValue(fResetParameterIndex)))
+            fPlugin.setParameterValue(fResetParameterIndex, 0.f);
+
         if (const uint32_t len = in != nullptr ? in->size(in) : 0)
         {
             for (uint32_t i=0; i<len; ++i)
@@ -1272,7 +1344,7 @@ public:
 
                 if (event->type != CLAP_EVENT_PARAM_VALUE)
                     continue;
-                if (event->space_id != 0)
+                if (event->space_id != CLAP_CORE_EVENT_SPACE_ID)
                     continue;
 
                 DISTRHO_SAFE_ASSERT_UINT2_BREAK(event->size == sizeof(clap_event_param_value_t),
@@ -1765,10 +1837,27 @@ public:
         return true;
     }
 
+   #if DISTRHO_PLUGIN_WANT_STATE
+    void setState(const char* const key, const char* const value)
+    {
+        fPlugin.setState(key, value);
+
+        for (uint32_t i = 0, count = fPlugin.getStateCount(); i < count; ++i)
+        {
+            if (fPlugin.getStateKey(i) == key)
+            {
+                const String dkey(key);
+                fStateMap[dkey] = value;
+                break;
+            }
+        }
+    }
+   #endif
+
     // ----------------------------------------------------------------------------------------------------------------
     // gui
 
-   #if DISTRHO_PLUGIN_HAS_UI
+  #if DISTRHO_PLUGIN_HAS_UI
     bool createUI(const bool isFloating)
     {
         const clap_host_gui_t* const hostGui = getHostExtension<clap_host_gui_t>(CLAP_EXT_GUI);
@@ -1796,20 +1885,14 @@ public:
     {
         return fUI.get();
     }
-   #endif
 
-   #if DISTRHO_PLUGIN_HAS_UI && DISTRHO_PLUGIN_WANT_STATE
+   #if DISTRHO_PLUGIN_WANT_STATE
     void setStateFromUI(const char* const key, const char* const value) override
     {
-        fPlugin.setState(key, value);
-
-        if (fPlugin.wantStateKey(key))
-        {
-            const String dkey(key);
-            fStateMap[dkey] = value;
-        }
+        setState(key, value);
     }
    #endif
+  #endif
 
     // ----------------------------------------------------------------------------------------------------------------
 
@@ -1852,28 +1935,28 @@ private:
     struct HostExtensions {
         const clap_host_t* const host;
         const clap_host_params_t* params;
+        const clap_host_thread_check_t* threadCheck;
        #if DISTRHO_PLUGIN_WANT_LATENCY
         const clap_host_latency_t* latency;
-        const clap_host_thread_check_t* threadCheck;
        #endif
 
         HostExtensions(const clap_host_t* const host)
             : host(host),
-              params(nullptr)
+              params(nullptr),
+              threadCheck(nullptr)
            #if DISTRHO_PLUGIN_WANT_LATENCY
             , latency(nullptr)
-            , threadCheck(nullptr)
            #endif
         {}
 
         bool init()
         {
             params = static_cast<const clap_host_params_t*>(host->get_extension(host, CLAP_EXT_PARAMS));
+            threadCheck = static_cast<const clap_host_thread_check_t*>(host->get_extension(host, CLAP_EXT_THREAD_CHECK));
            #if DISTRHO_PLUGIN_WANT_LATENCY
             DISTRHO_SAFE_ASSERT_RETURN(host->request_restart != nullptr, false);
             DISTRHO_SAFE_ASSERT_RETURN(host->request_callback != nullptr, false);
             latency = static_cast<const clap_host_latency_t*>(host->get_extension(host, CLAP_EXT_LATENCY));
-            threadCheck = static_cast<const clap_host_thread_check_t*>(host->get_extension(host, CLAP_EXT_THREAD_CHECK));
            #endif
             return true;
         }
@@ -2080,8 +2163,56 @@ private:
    #endif
 
    #if DISTRHO_PLUGIN_WANT_STATE
-    bool updateState(const char*, const char*)
+    bool updateState(const char* const key, const char* const value)
     {
+        fPlugin.setState(key, value);
+
+       #if DISTRHO_PLUGIN_HAS_UI
+        if (fHostExtensions.threadCheck != nullptr && fHostExtensions.threadCheck->is_main_thread(fHost))
+        {
+            for (uint32_t i = 0, count = fPlugin.getStateCount(); i < count; ++i)
+            {
+                if (fPlugin.getStateKey(i) != key)
+                    continue;
+
+                const String dkey(key);
+                fStateMap[dkey] = value;
+                break;
+            }
+
+            if (ClapUI * const ui = fUI.get())
+                ui->setStateFromPlugin(key, value);
+
+            return true;
+        }
+
+        const bool uiIsOpen = fUI.get() != nullptr;
+       #endif
+
+        for (uint32_t i = 0, count = fPlugin.getStateCount(); i < count; ++i)
+        {
+            if (fPlugin.getStateKey(i) != key)
+                continue;
+
+            const String dkey(key);
+            fStateMap[dkey] = value;
+
+           #if DISTRHO_PLUGIN_HAS_UI
+            if (uiIsOpen && (fPlugin.getStateHints(i) & kStateIsOnlyForDSP) == 0x0)
+                fNeededUiSends[i] = true;
+           #endif
+
+            break;
+        }
+
+       #if DISTRHO_PLUGIN_HAS_UI
+        if (uiIsOpen)
+        {
+            DISTRHO_SAFE_ASSERT_RETURN(fHost->request_callback != nullptr, false);
+            fHost->request_callback(fHost);
+        }
+       #endif
+
         return true;
     }
 
@@ -2397,7 +2528,7 @@ static bool CLAP_ABI clap_plugin_params_text_to_value(const clap_plugin_t* plugi
 static void CLAP_ABI clap_plugin_params_flush(const clap_plugin_t* plugin, const clap_input_events_t* in, const clap_output_events_t* out)
 {
     PluginCLAP* const instance = static_cast<PluginCLAP*>(plugin->plugin_data);
-    return instance->flushParameters(in, out, 0);
+    instance->flushParameters(in, out);
 }
 
 static const clap_plugin_params_t clap_plugin_params = {
@@ -2560,19 +2691,24 @@ static const clap_plugin_descriptor_t* CLAP_ABI clap_get_plugin_descriptor(const
         nullptr
     };
 
+    const uint32_t version = sPlugin->getVersion();
+    static char versionStr[64];
+    std::snprintf(versionStr,
+                  sizeof(versionStr),
+                  "%d.%d.%d",
+                  (version >> 16) & 0xff,
+                  (version >> 8) & 0xff,
+                  version & 0xff);
+
     static const clap_plugin_descriptor_t descriptor = {
         CLAP_VERSION,
         DISTRHO_PLUGIN_CLAP_ID,
         sPlugin->getName(),
         sPlugin->getMaker(),
-        // TODO url
-        "",
-        // TODO manual url
-        "",
-        // TODO support url
-        "",
-        // TODO version string
-        "",
+        sPlugin->getHomePage(),
+        "", // TODO manual url
+        "", // TODO support url
+        versionStr,
         sPlugin->getDescription(),
         features
     };

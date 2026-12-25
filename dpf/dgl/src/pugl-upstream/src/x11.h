@@ -1,4 +1,4 @@
-// Copyright 2012-2022 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 #ifndef PUGL_SRC_X11_H
@@ -44,6 +44,19 @@ typedef struct {
   Atom NET_WM_WINDOW_TYPE_NORMAL;
   Atom NET_WM_WINDOW_TYPE_UTILITY;
   Atom TARGETS;
+  Atom XdndActionCopy;
+  Atom XdndActionLink;
+  Atom XdndActionMove;
+  Atom XdndActionPrivate;
+  Atom XdndAware;
+  Atom XdndDrop;
+  Atom XdndEnter;
+  Atom XdndFinished;
+  Atom XdndLeave;
+  Atom XdndPosition;
+  Atom XdndSelection;
+  Atom XdndStatus;
+  Atom XdndTypeList;
   Atom text_uri_list;
 } PuglX11Atoms;
 
@@ -54,15 +67,17 @@ typedef struct {
 } PuglTimer;
 
 typedef struct {
-  Atom          selection;
-  Atom          property;
-  Window        source;
-  Atom*         formats;
-  char**        formatStrings;
-  unsigned long numFormats;
-  uint32_t      acceptedFormatIndex;
-  Atom          acceptedFormat;
-  PuglBlob      data;
+  PuglClipboard  clipboard;
+  Atom           selection;
+  Atom           property;
+  Window         source;
+  Atom*          formats;
+  char**         formatStrings;
+  unsigned long  numFormats;
+  PuglDataAction acceptedAction;
+  uint32_t       acceptedFormatIndex;
+  Atom           acceptedFormat;
+  PuglBlob       data;
 } PuglX11Clipboard;
 
 struct PuglWorldInternalsImpl {
@@ -86,6 +101,7 @@ struct PuglInternalsImpl {
   PuglX11Clipboard clipboard;
   long             frameExtentLeft;
   long             frameExtentTop;
+  PuglX11Clipboard drag;
   int              screen;
   const char*      cursorName;
   bool             mapped;

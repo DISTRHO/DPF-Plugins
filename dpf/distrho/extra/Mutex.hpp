@@ -1,6 +1,6 @@
 /*
  * DISTRHO Plugin Framework (DPF)
- * Copyright (C) 2012-2022 Filipe Coelho <falktx@falktx.com>
+ * Copyright (C) 2012-2026 Filipe Coelho <falktx@falktx.com>
  *
  * Permission to use, copy, modify, and/or distribute this software for any purpose with
  * or without fee is hereby granted, provided that the above copyright notice and this
@@ -20,17 +20,13 @@
 #include "../DistrhoUtils.hpp"
 
 #ifdef DISTRHO_OS_WINDOWS
-# ifndef NOMINMAX
-#  define NOMINMAX
-# endif
-# include <winsock2.h>
-# include <windows.h>
+# include "Windows-include.h"
 #endif
 
 // FIXME make Mutex stop relying on pthread
 #ifdef _MSC_VER
 #define DISTRHO_OS_WINDOWS__TODO
-#pragma NOTE(DPF Mutex implementation is TODO on MSVC)
+WARNING("DPF Mutex implementation is TODO on MSVC")
 #else
 #include <pthread.h>
 #endif

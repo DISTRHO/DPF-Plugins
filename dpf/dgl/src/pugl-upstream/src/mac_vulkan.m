@@ -32,6 +32,11 @@
   PuglView* puglview;
 }
 
+-(BOOL)acceptsFirstMouse:(NSEvent*)event
+{
+  return YES;
+}
+
 - (id)initWithFrame:(NSRect)frame
 {
   self = [super initWithFrame:frame];
@@ -144,13 +149,13 @@ puglFreeVulkanLoader(PuglVulkanLoader* loader)
 PFN_vkGetInstanceProcAddr
 puglGetInstanceProcAddrFunc(const PuglVulkanLoader* loader)
 {
-  return loader->vkGetInstanceProcAddr;
+  return loader ? loader->vkGetInstanceProcAddr : NULL;
 }
 
 PFN_vkGetDeviceProcAddr
 puglGetDeviceProcAddrFunc(const PuglVulkanLoader* loader)
 {
-  return loader->vkGetDeviceProcAddr;
+  return loader ? loader->vkGetDeviceProcAddr : NULL;
 }
 
 const PuglBackend*

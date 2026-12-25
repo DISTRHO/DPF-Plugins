@@ -1,6 +1,6 @@
 /*
  * DISTRHO Plugin Framework (DPF)
- * Copyright (C) 2012-2025 Filipe Coelho <falktx@falktx.com>
+ * Copyright (C) 2012-2026 Filipe Coelho <falktx@falktx.com>
  *
  * Permission to use, copy, modify, and/or distribute this software for any purpose with
  * or without fee is hereby granted, provided that the above copyright notice and this
@@ -70,21 +70,20 @@ struct ButtonEventHandler::PrivateData {
             const int state2 = state;
             state &= ~kButtonStateActive;
 
+            // only register click if cursor is still within bounds
+            if (widget->contains(ev.pos))
+            {
+                if (checkable)
+                    checked = !checked;
+
+                if (internalCallback != nullptr)
+                    internalCallback->buttonClicked(widget, button2);
+                else if (userCallback != nullptr)
+                    userCallback->buttonClicked(widget, button2);
+            }
+
             self->stateChanged(static_cast<State>(state), static_cast<State>(state2));
             widget->repaint();
-
-            // cursor was moved outside the button bounds, ignore click
-            if (! widget->contains(ev.pos))
-                return true;
-
-            // still on bounds, register click
-            if (checkable)
-                checked = !checked;
-
-            if (internalCallback != nullptr)
-                internalCallback->buttonClicked(widget, button2);
-            else if (userCallback != nullptr)
-                userCallback->buttonClicked(widget, button2);
 
             return true;
         }
@@ -145,7 +144,11 @@ struct ButtonEventHandler::PrivateData {
         if (active == active2)
             return;
 
-        state |= kButtonStateActive;
+        if (active2)
+            state |= kButtonStateActive;
+        else
+            state &= ~kButtonStateActive;
+
         widget->repaint();
 
         if (sendCallback)
@@ -157,10 +160,10 @@ struct ButtonEventHandler::PrivateData {
         }
     }
 
-    void setChecked(const bool checked2, const bool sendCallback) noexcept
+    bool setChecked(const bool checked2, const bool sendCallback) noexcept
     {
         if (checked == checked2)
-            return;
+            return false;
 
         checked = checked2;
         widget->repaint();
@@ -172,6 +175,8 @@ struct ButtonEventHandler::PrivateData {
             else if (userCallback != nullptr)
                 userCallback->buttonClicked(widget, -1);
         }
+
+        return true;
     }
 
     void setEnabled(const bool enabled2, const bool appliesToEventInput) noexcept
@@ -223,9 +228,9 @@ bool ButtonEventHandler::isChecked() const noexcept
     return pData->checked;
 }
 
-void ButtonEventHandler::setChecked(const bool checked, const bool sendCallback) noexcept
+bool ButtonEventHandler::setChecked(const bool checked, const bool sendCallback) noexcept
 {
-    pData->setChecked(checked, sendCallback);
+    return pData->setChecked(checked, sendCallback);
 }
 
 bool ButtonEventHandler::isCheckable() const noexcept
@@ -249,6 +254,11 @@ bool ButtonEventHandler::isEnabled() const noexcept
 void ButtonEventHandler::setEnabled(const bool enabled, const bool appliesToEventInput) noexcept
 {
     pData->setEnabled(enabled, appliesToEventInput);
+}
+
+bool ButtonEventHandler::isHovered() const noexcept
+{
+    return (pData->state & kButtonStateHover) != 0;
 }
 
 Point<double> ButtonEventHandler::getLastClickPosition() const noexcept
@@ -320,11 +330,14 @@ struct KnobEventHandler::PrivateData {
     bool usingDefault;
     bool usingLog;
     Orientation orientation;
+    Modifier resetModifier;
+    Modifier slowModifier;
     int state;
 
     double lastX;
     double lastY;
     uint lastClickTime;
+    Point<double> lastMotionPos;
 
     PrivateData(KnobEventHandler* const s, SubWidget* const w)
         : self(s),
@@ -342,10 +355,13 @@ struct KnobEventHandler::PrivateData {
           usingDefault(false),
           usingLog(false),
           orientation(Vertical),
+          resetModifier(kModifierShift),
+          slowModifier(kModifierControl),
           state(kKnobStateDefault),
           lastX(0.0),
           lastY(0.0),
-          lastClickTime(0) {}
+          lastClickTime(0),
+          lastMotionPos(0, 0) {}
 
     PrivateData(KnobEventHandler* const s, SubWidget* const w, PrivateData* const other)
         : self(s),
@@ -363,44 +379,50 @@ struct KnobEventHandler::PrivateData {
           usingDefault(other->usingDefault),
           usingLog(other->usingLog),
           orientation(other->orientation),
+          resetModifier(other->resetModifier),
+          slowModifier(other->slowModifier),
           state(kKnobStateDefault),
           lastX(0.0),
           lastY(0.0),
-          lastClickTime(0) {}
+          lastClickTime(0),
+          lastMotionPos(0, 0) {}
 
     void assignFrom(PrivateData* const other)
     {
-        callback     = other->callback;
-        accel        = other->accel;
-        minimum      = other->minimum;
-        maximum      = other->maximum;
-        step         = other->step;
-        value        = other->value;
-        valueDef     = other->valueDef;
-        valueTmp     = value;
-        enabled      = other->enabled;
-        enabledInput = other->enabledInput;
-        usingDefault = other->usingDefault;
-        usingLog     = other->usingLog;
-        orientation  = other->orientation;
-        state        = kKnobStateDefault;
-        lastX        = 0.0;
-        lastY        = 0.0;
+        callback      = other->callback;
+        accel         = other->accel;
+        minimum       = other->minimum;
+        maximum       = other->maximum;
+        step          = other->step;
+        value         = other->value;
+        valueDef      = other->valueDef;
+        valueTmp      = value;
+        enabled       = other->enabled;
+        enabledInput  = other->enabledInput;
+        usingDefault  = other->usingDefault;
+        usingLog      = other->usingLog;
+        orientation   = other->orientation;
+        resetModifier = other->resetModifier;
+        slowModifier  = other->slowModifier;
+        state         = kKnobStateDefault;
+        lastX         = 0.0;
+        lastY         = 0.0;
         lastClickTime = 0;
+        lastMotionPos.setPos(0, 0);
     }
 
     inline float logscale(const float v) const
     {
-        const float b = std::log(maximum/minimum)/(maximum-minimum);
-        const float a = maximum/std::exp(maximum*b);
-        return a * std::exp(b*v);
+        const float b = std::log(maximum / minimum) / (maximum - minimum);
+        const float a = maximum / std::exp(maximum * b);
+        return a * std::exp(b * v);
     }
 
     inline float invlogscale(const float v) const
     {
-        const float b = std::log(maximum/minimum)/(maximum-minimum);
-        const float a = maximum/std::exp(maximum*b);
-        return std::log(v/a)/b;
+        const float b = std::log(maximum / minimum) / (maximum - minimum);
+        const float a = maximum/std::exp(maximum * b);
+        return std::log(v / a) / b;
     }
 
     bool mouseEvent(const Widget::MouseEvent& ev, const double scaleFactor)
@@ -416,10 +438,17 @@ struct KnobEventHandler::PrivateData {
             if (! widget->contains(ev.pos))
                 return false;
 
-            if ((ev.mod & kModifierShift) != 0 && usingDefault)
+            if ((ev.mod & resetModifier) != 0 && usingDefault)
             {
+                if (callback != nullptr)
+                    callback->knobDragStarted(widget);
+
                 setValue(valueDef, true);
                 valueTmp = value;
+
+                if (callback != nullptr)
+                    callback->knobDragFinished(widget);
+
                 return true;
             }
 
@@ -464,8 +493,37 @@ struct KnobEventHandler::PrivateData {
         if (! enabledInput)
             return false;
 
+        bool ret = false;
+
+        if (widget->contains(ev.pos))
+        {
+            // check if entering hover
+            if ((state & kKnobStateHover) == 0x0)
+            {
+                const int oldState = state;
+                state |= kKnobStateHover;
+                ret = widget->contains(lastMotionPos);
+                self->stateChanged(static_cast<State>(state), static_cast<State>(oldState));
+                widget->repaint();
+            }
+        }
+        else
+        {
+            // check if exiting hover
+            if (state & kKnobStateHover)
+            {
+                const int oldState = state;
+                state &= ~kKnobStateHover;
+                ret = widget->contains(lastMotionPos);
+                self->stateChanged(static_cast<State>(state), static_cast<State>(oldState));
+                widget->repaint();
+            }
+        }
+
+        lastMotionPos = ev.pos;
+
         if ((state & kKnobStateDragging) == 0x0)
-            return false;
+            return ret;
 
         double movDiff;
 
@@ -485,14 +543,15 @@ struct KnobEventHandler::PrivateData {
             }
             break;
         default:
-            return false;
+            return ret;
         }
 
         if (d_isZero(movDiff))
             return true;
 
-        const float divisor = (ev.mod & kModifierControl) ? accel * 10.f : accel;
-        valueTmp += (maximum - minimum) / divisor * static_cast<float>(movDiff);
+        const float divisor = (ev.mod & slowModifier) != 0 ? accel * 10.f : accel;
+        valueTmp = (usingLog ? invlogscale(valueTmp) : valueTmp)
+                 + (maximum - minimum) / divisor * static_cast<float>(movDiff);
 
         if (usingLog)
             valueTmp = logscale(valueTmp);
@@ -556,7 +615,7 @@ struct KnobEventHandler::PrivateData {
             return false;
 
         const float dir    = (ev.delta.getY() > 0.f) ? 1.f : -1.f;
-        const float d      = (ev.mod & kModifierControl) ? accel * 10.f : accel;
+        const float d      = (ev.mod & slowModifier) != 0 ? accel * 10.f : accel;
         float       value2 = (usingLog ? invlogscale(valueTmp) : valueTmp)
                            + ((maximum - minimum) / d * 10.f * dir);
 
@@ -607,6 +666,7 @@ struct KnobEventHandler::PrivateData {
             lastX = 0.0;
             lastY = 0.0;
             lastClickTime = 0;
+            lastMotionPos = Point<double>();
             valueTmp = value;
         }
 
@@ -681,6 +741,11 @@ void KnobEventHandler::setEnabled(const bool enabled, const bool appliesToEventI
     pData->setEnabled(enabled, appliesToEventInput);
 }
 
+bool KnobEventHandler::isHovered() const noexcept
+{
+    return (pData->state & kKnobStateHover) != 0;
+}
+
 bool KnobEventHandler::isInteger() const noexcept
 {
     return d_isEqual(pData->step, 1.f);
@@ -752,6 +817,16 @@ void KnobEventHandler::setCallback(Callback* const callback) noexcept
     pData->callback = callback;
 }
 
+void KnobEventHandler::setResetModifier(Modifier mod) noexcept
+{
+    pData->resetModifier = mod;
+}
+
+void KnobEventHandler::setSlowModifier(const Modifier mod) noexcept
+{
+    pData->slowModifier = mod;
+}
+
 void KnobEventHandler::setMouseDeceleration(float accel) noexcept
 {
     pData->accel = accel;
@@ -775,6 +850,15 @@ bool KnobEventHandler::scrollEvent(const Widget::ScrollEvent& ev)
 KnobEventHandler::State KnobEventHandler::getState() const noexcept
 {
     return static_cast<State>(pData->state);
+}
+
+void KnobEventHandler::clearState() noexcept
+{
+    pData->state = kKnobStateDefault;
+}
+
+void KnobEventHandler::stateChanged(State, State)
+{
 }
 
 // --------------------------------------------------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-// Copyright 2012-2023 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 // Common implementations of public API functions in the core library
@@ -43,15 +43,14 @@ PuglWorld*
 puglNewWorld(PuglWorldType type, PuglWorldFlags flags)
 {
   PuglWorld* world = (PuglWorld*)calloc(1, sizeof(PuglWorld));
-  if (!world || !(world->impl = puglInitWorldInternals(type, flags))) {
+  if (!world || !(world->impl = puglInitWorldInternals(type, flags)) ||
+      puglSetString(&world->strings[PUGL_CLASS_NAME], "Pugl")) {
     free(world);
     return NULL;
   }
 
   world->startTime = puglGetTime(world);
   world->type      = type;
-
-  puglSetString(&world->strings[PUGL_CLASS_NAME], "Pugl");
 
   return world;
 }
@@ -70,12 +69,12 @@ puglFreeWorld(PuglWorld* const world)
 }
 
 void
-puglSetWorldHandle(PuglWorld* world, PuglWorldHandle handle)
+puglSetWorldHandle(PuglWorld* const world, void* const handle)
 {
   world->handle = handle;
 }
 
-PuglWorldHandle
+void*
 puglGetWorldHandle(PuglWorld* world)
 {
   return world->handle;
@@ -90,8 +89,7 @@ puglSetWorldString(PuglWorld* const     world,
     return PUGL_BAD_PARAMETER;
   }
 
-  puglSetString(&world->strings[key], value);
-  return PUGL_SUCCESS;
+  return puglSetString(&world->strings[key], value);
 }
 
 const char*
@@ -126,6 +124,7 @@ puglSetDefaultHints(PuglView* const view)
   view->hints[PUGL_IGNORE_KEY_REPEAT]     = PUGL_FALSE;
   view->hints[PUGL_REFRESH_RATE]          = PUGL_DONT_CARE;
   view->hints[PUGL_VIEW_TYPE]             = PUGL_DONT_CARE;
+  view->hints[PUGL_ACCEPT_DROP]           = PUGL_DONT_CARE;
 
   for (unsigned i = 0U; i < PUGL_NUM_POSITION_HINTS; ++i) {
     view->positionHints[i].x = INT16_MIN;
@@ -202,12 +201,12 @@ puglGetWorld(PuglView* view)
 }
 
 void
-puglSetHandle(PuglView* view, PuglHandle handle)
+puglSetHandle(PuglView* const view, void* const handle)
 {
   view->handle = handle;
 }
 
-PuglHandle
+void*
 puglGetHandle(PuglView* view)
 {
   return view->handle;
@@ -277,8 +276,8 @@ puglSetViewString(PuglView* const      view,
     return PUGL_BAD_PARAMETER;
   }
 
-  puglSetString(&view->strings[key], value);
-  return puglViewStringChanged(view, key, view->strings[key]);
+  const PuglStatus st = puglSetString(&view->strings[key], value);
+  return st ? st : puglApplyViewString(view, key, view->strings[key]);
 }
 
 const char*

@@ -1,4 +1,4 @@
-// Copyright 2012-2023 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 #include "win.h"
@@ -10,6 +10,8 @@
 #include <pugl/pugl.h>
 
 #include <dwmapi.h>
+#include <shellapi.h>
+#include <shlwapi.h>
 #include <windows.h>
 #include <windowsx.h>
 
@@ -312,7 +314,8 @@ puglRealize(PuglView* view)
 
   // Set basic window hints and attributes
 
-  puglSetViewString(view, PUGL_WINDOW_TITLE, view->strings[PUGL_WINDOW_TITLE]);
+  puglApplyViewString(
+    view, PUGL_WINDOW_TITLE, view->strings[PUGL_WINDOW_TITLE]);
   puglSetTransientParent(view, view->transientParent);
 
   impl->scaleFactor = puglWinGetViewScaleFactor(view);
@@ -331,6 +334,7 @@ puglRealize(PuglView* view)
     }
   }
 
+  DragAcceptFiles(impl->hwnd, view->hints[PUGL_ACCEPT_DROP] == PUGL_TRUE);
   SetWindowLongPtr(impl->hwnd, GWLP_USERDATA, (LONG_PTR)view);
 
   return puglDispatchSimpleEvent(view, PUGL_REALIZE);
@@ -708,27 +712,27 @@ constrainAspect(const PuglView* const view,
 
   switch (wParam) {
   case WMSZ_TOP:
-    size->top = (a < minA   ? (LONG)((float)size->bottom - w * minA)
-                 : a > maxA ? (LONG)((float)size->bottom - w * maxA)
+    size->top = (a < minA   ? (LONG)((float)size->bottom - (w * minA))
+                 : a > maxA ? (LONG)((float)size->bottom - (w * maxA))
                             : size->top);
     break;
   case WMSZ_TOPRIGHT:
   case WMSZ_RIGHT:
   case WMSZ_BOTTOMRIGHT:
-    size->right = (a < minA   ? (LONG)((float)size->left + h * minA)
-                   : a > maxA ? (LONG)((float)size->left + h * maxA)
+    size->right = (a < minA   ? (LONG)((float)size->left + (h * minA))
+                   : a > maxA ? (LONG)((float)size->left + (h * maxA))
                               : size->right);
     break;
   case WMSZ_BOTTOM:
-    size->bottom = (a < minA   ? (LONG)((float)size->top + w * minA)
-                    : a > maxA ? (LONG)((float)size->top + w * maxA)
+    size->bottom = (a < minA   ? (LONG)((float)size->top + (w * minA))
+                    : a > maxA ? (LONG)((float)size->top + (w * maxA))
                                : size->bottom);
     break;
   case WMSZ_BOTTOMLEFT:
   case WMSZ_LEFT:
   case WMSZ_TOPLEFT:
-    size->left = (a < minA   ? (LONG)((float)size->right - h * minA)
-                  : a > maxA ? (LONG)((float)size->right - h * maxA)
+    size->left = (a < minA   ? (LONG)((float)size->right - (h * minA))
+                  : a > maxA ? (LONG)((float)size->right - (h * maxA))
                              : size->left);
     break;
   }
@@ -737,6 +741,7 @@ constrainAspect(const PuglView* const view,
 static LRESULT
 handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
 {
+  PuglInternals*  impl      = view->impl;
   PuglEvent       event     = {{PUGL_NOTHING, 0U}};
   RECT            rect      = {0, 0, 0, 0};
   POINT           pt        = {0, 0};
@@ -787,6 +792,54 @@ handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
         puglIsValidArea(view->sizeHints[PUGL_MAX_ASPECT])) {
       constrainAspect(view, (RECT*)lParam, wParam);
       return TRUE;
+    }
+    break;
+  case WM_DROPFILES:
+    if (DragQueryPoint((HDROP)wParam, &pt)) {
+      const HDROP drop           = (HDROP)wParam;
+      const UINT  numFiles       = DragQueryFile(drop, 0xFFFFFFFF, NULL, 0);
+      TCHAR       path[MAX_PATH] = {0};
+      TCHAR       url[2048]      = {0};
+
+      impl->droppedUrisLen = 0;
+      for (UINT i = 0; i < numFiles; ++i) {
+        const UINT pathLen = sizeof(path) / sizeof(TCHAR);
+        if (DragQueryFile(drop, i, path, pathLen)) {
+          DWORD         urlLen = sizeof(url) / sizeof(TCHAR);
+          const HRESULT hres   = UrlCreateFromPath(path, url, &urlLen, 0);
+          if (!FAILED(hres)) {
+#ifdef UNICODE
+            const int len =
+              WideCharToMultiByte(CP_UTF8, 0, url, -1, NULL, 0, NULL, NULL);
+
+            impl->droppedUris = (char*)realloc(
+              impl->droppedUris, impl->droppedUrisLen + (size_t)len + 2U);
+
+            char* const end = impl->droppedUris + impl->droppedUrisLen;
+            WideCharToMultiByte(CP_UTF8, 0, url, -1, end, len, NULL, NULL);
+#else
+            impl->droppedUris = (char*)realloc(
+              impl->droppedUris, impl->droppedUrisLen + urlLen + 2);
+
+            memcpy(impl->droppedUris + impl->droppedUrisLen, url, urlLen + 1);
+#endif
+
+            impl->droppedUrisLen += urlLen;
+            impl->droppedUris[impl->droppedUrisLen++] = '\n';
+            impl->droppedUris[impl->droppedUrisLen]   = 0;
+          }
+        }
+      }
+      DragFinish(drop);
+
+      POINT rpt = pt;
+      ClientToScreen(view->impl->hwnd, &rpt);
+
+      event.data.type      = PUGL_DATA;
+      event.data.time      = GetMessageTime() / 1e3;
+      event.data.x         = pt.x;
+      event.data.y         = pt.y;
+      event.data.clipboard = PUGL_CLIPBOARD_DRAG;
     }
     break;
   case WM_ENTERSIZEMOVE:
@@ -1032,15 +1085,9 @@ puglSetViewStyle(PuglView* const view, const PuglViewStyleFlags flags)
   return PUGL_SUCCESS;
 }
 
-PuglStatus
+PUGL_CONST_FUNC PuglStatus
 puglApplySizeHint(PuglView* const    PUGL_UNUSED(view),
                   const PuglSizeHint PUGL_UNUSED(hint))
-{
-  return PUGL_SUCCESS;
-}
-
-PuglStatus
-puglUpdateSizeHints(PuglView* const PUGL_UNUSED(view))
 {
   return PUGL_SUCCESS;
 }
@@ -1082,7 +1129,7 @@ puglSendEvent(PuglView* view, const PuglEvent* event)
 }
 
 static PuglStatus
-puglDispatchViewEvents(PuglView* view)
+puglDispatchViewEvents(const HWND hwnd)
 {
   /* Windows has no facility to process only currently queued messages, which
      causes the event loop to run forever in cases like mouse movement where
@@ -1093,7 +1140,7 @@ puglDispatchViewEvents(PuglView* view)
 
   long markTime = 0;
   MSG  msg;
-  while (PeekMessage(&msg, view->impl->hwnd, 0, 0, PM_REMOVE)) {
+  while (PeekMessage(&msg, hwnd, 0, 0, PM_REMOVE)) {
     if (msg.message == PUGL_LOCAL_MARK_MSG) {
       markTime = GetMessageTime();
     } else {
@@ -1111,12 +1158,19 @@ puglDispatchViewEvents(PuglView* view)
 static PuglStatus
 puglDispatchWinEvents(PuglWorld* world)
 {
+  if (world->type == PUGL_PROGRAM) {
+    // Process all application events regardless of view
+    PostMessage(NULL, PUGL_LOCAL_MARK_MSG, 0, 0);
+    puglDispatchViewEvents(NULL);
+    return PUGL_SUCCESS;
+  }
+
   for (size_t i = 0; i < world->numViews; ++i) {
     PostMessage(world->views[i]->impl->hwnd, PUGL_LOCAL_MARK_MSG, 0, 0);
   }
 
   for (size_t i = 0; i < world->numViews; ++i) {
-    puglDispatchViewEvents(world->views[i]);
+    puglDispatchViewEvents(world->views[i]->impl->hwnd);
   }
 
   return PUGL_SUCCESS;
@@ -1193,7 +1247,7 @@ puglGetTime(const PuglWorld* world)
 {
   LARGE_INTEGER count;
   QueryPerformanceCounter(&count);
-  return ((double)count.QuadPart / world->impl->timerFrequency -
+  return (((double)count.QuadPart / world->impl->timerFrequency) -
           world->startTime);
 }
 
@@ -1236,9 +1290,9 @@ puglGetNativeView(const PuglView* view)
 }
 
 PuglStatus
-puglViewStringChanged(PuglView* const      view,
-                      const PuglStringHint key,
-                      const char* const    value)
+puglApplyViewString(PuglView* const      view,
+                    const PuglStringHint key,
+                    const char* const    value)
 {
   PuglStatus st = PUGL_SUCCESS;
   if (!view->impl->hwnd) {
@@ -1329,26 +1383,58 @@ puglSetTransientParent(PuglView* view, PuglNativeView parent)
   return PUGL_SUCCESS;
 }
 
-uint32_t
-puglGetNumClipboardTypes(const PuglView* const PUGL_UNUSED(view))
+PuglStatus
+puglRegisterDropType(PuglView* const PUGL_UNUSED(view), const char* const type)
 {
-  return IsClipboardFormatAvailable(CF_UNICODETEXT) ? 1U : 0U;
+  return !strcmp(type, "text/uri-list") ? PUGL_SUCCESS : PUGL_UNSUPPORTED;
+}
+
+uint32_t
+puglGetNumClipboardTypes(const PuglView* const view,
+                         const PuglClipboard   clipboard)
+{
+  switch (clipboard) {
+  case PUGL_CLIPBOARD_GENERAL:
+    return IsClipboardFormatAvailable(CF_UNICODETEXT) ? 1U : 0U;
+  case PUGL_CLIPBOARD_DRAG:
+    return view->impl->droppedUrisLen ? 1U : 0U;
+  default:
+    break;
+  }
+
+  return 0U;
 }
 
 const char*
-puglGetClipboardType(const PuglView* const PUGL_UNUSED(view),
+puglGetClipboardType(const PuglView* const view,
+                     const PuglClipboard   clipboard,
                      const uint32_t        typeIndex)
 {
-  return (typeIndex == 0 && IsClipboardFormatAvailable(CF_UNICODETEXT))
-           ? "text/plain"
-           : NULL;
+  switch (clipboard) {
+  case PUGL_CLIPBOARD_GENERAL:
+    return IsClipboardFormatAvailable(CF_UNICODETEXT) ? "text/plain" : NULL;
+  case PUGL_CLIPBOARD_DRAG:
+    return (view->impl->droppedUrisLen && !typeIndex) ? "text/uri-list" : NULL;
+  default:
+    break;
+  }
+
+  return NULL;
 }
 
 PuglStatus
 puglAcceptOffer(PuglView* const                 view,
-                const PuglDataOfferEvent* const PUGL_UNUSED(offer),
-                const uint32_t                  typeIndex)
+                const PuglDataOfferEvent* const offer,
+                const uint32_t                  typeIndex,
+                PuglDataAction                  PUGL_UNUSED(action),
+                const int                       regionX,
+                const int                       regionY,
+                const unsigned                  regionWidth,
+                const unsigned                  regionHeight)
 {
+  (void)regionWidth;
+  (void)regionHeight;
+
   if (typeIndex != 0) {
     return PUGL_UNSUPPORTED;
   }
@@ -1357,7 +1443,10 @@ puglAcceptOffer(PuglView* const                 view,
     PUGL_DATA,
     0U,
     GetMessageTime() / 1e3,
-    0,
+    (double)regionX,
+    (double)regionY,
+    offer->clipboard,
+    typeIndex,
   };
 
   PuglEvent dataEvent;
@@ -1366,11 +1455,17 @@ puglAcceptOffer(PuglView* const                 view,
 }
 
 const void*
-puglGetClipboard(PuglView* const view,
-                 const uint32_t  typeIndex,
-                 size_t* const   len)
+puglGetClipboard(PuglView* const     view,
+                 const PuglClipboard clipboard,
+                 const uint32_t      typeIndex,
+                 size_t* const       len)
 {
   PuglInternals* const impl = view->impl;
+
+  if (clipboard == PUGL_CLIPBOARD_DRAG) {
+    *len = impl->droppedUrisLen;
+    return impl->droppedUris;
+  }
 
   if (typeIndex > 0U || !IsClipboardFormatAvailable(CF_UNICODETEXT)) {
     return NULL;
@@ -1408,19 +1503,24 @@ puglGetClipboard(PuglView* const view,
 }
 
 PuglStatus
-puglSetClipboard(PuglView* const   view,
-                 const char* const type,
-                 const void* const data,
-                 const size_t      len)
+puglSetClipboard(PuglView* const     view,
+                 const PuglClipboard clipboard,
+                 const char* const   type,
+                 const void* const   data,
+                 const size_t        len)
 {
   PuglInternals* const impl = view->impl;
+
+  if (clipboard == PUGL_CLIPBOARD_DRAG) {
+    return PUGL_FAILURE;
+  }
 
   PuglStatus st = puglSetBlob(&impl->clipboard, data, len);
   if (st) {
     return st;
   }
 
-  if (!!strcmp(type, "text/plain")) {
+  if (type && !!strcmp(type, "text/plain")) {
     return PUGL_UNSUPPORTED;
   }
 
@@ -1429,10 +1529,9 @@ puglSetClipboard(PuglView* const   view,
   }
 
   // Measure string and allocate global memory for clipboard
-  const char* str  = (const char*)data;
-  const int   wlen = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
-  HGLOBAL     mem =
-    GlobalAlloc(GMEM_MOVEABLE, (size_t)(wlen + 1) * sizeof(wchar_t));
+  const char* str   = (const char*)impl->clipboard.data;
+  const int   wsize = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
+  HGLOBAL     mem = GlobalAlloc(GMEM_MOVEABLE, (size_t)wsize * sizeof(wchar_t));
   if (!mem) {
     CloseClipboard();
     return PUGL_UNKNOWN_ERROR;
@@ -1447,8 +1546,7 @@ puglSetClipboard(PuglView* const   view,
   }
 
   // Convert string into global memory and set it as clipboard data
-  MultiByteToWideChar(CP_UTF8, 0, str, (int)len, wstr, wlen);
-  wstr[wlen] = 0;
+  MultiByteToWideChar(CP_UTF8, 0, str, (int)len, wstr, wsize);
   GlobalUnlock(mem);
   SetClipboardData(CF_UNICODETEXT, mem);
   CloseClipboard();
@@ -1462,6 +1560,9 @@ puglPaste(PuglView* const view)
     PUGL_DATA_OFFER,
     0U,
     GetMessageTime() / 1e3,
+    0.0,
+    0.0,
+    PUGL_CLIPBOARD_GENERAL,
   };
 
   PuglEvent offerEvent;

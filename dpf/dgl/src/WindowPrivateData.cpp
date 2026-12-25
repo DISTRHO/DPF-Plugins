@@ -62,7 +62,7 @@ static double getScaleFactor(const PuglView* const view)
 {
     // allow custom scale for testing
     if (const char* const scale = getenv("DPF_SCALE_FACTOR"))
-        return std::max(1.0, std::atof(scale));
+        return std::max<double>(1.0, std::atof(scale));
 
     if (view != nullptr)
         return puglGetScaleFactor(view);
@@ -770,6 +770,16 @@ void Window::PrivateData::onPuglClose()
     close();
 }
 
+void Window::PrivateData::onPuglCrossing(const bool enter, const CrossingMode mode)
+{
+    DGL_DBGp("onPuglCrossing : %i %i | %i\n", enter, mode, isClosed);
+
+    if (isClosed)
+        return;
+
+    self->onCrossing(enter, mode);
+}
+
 void Window::PrivateData::onPuglFocus(const bool focus, const CrossingMode mode)
 {
     DGL_DBGp("onPuglFocus : %i %i | %i\n", focus, mode, isClosed);
@@ -912,7 +922,7 @@ const void* Window::PrivateData::getClipboard(size_t& dataSize)
     }
 
     waitingForClipboardEvents = false;
-    return puglGetClipboard(view, clipboardTypeId - 1, &dataSize);
+    return puglGetClipboard(view, PUGL_CLIPBOARD_GENERAL, clipboardTypeId - 1, &dataSize);
 }
 
 uint32_t Window::PrivateData::onClipboardDataOffer()
@@ -1032,8 +1042,7 @@ PuglStatus Window::PrivateData::puglEventCallback(PuglView* const view, const Pu
     case PUGL_FOCUS_IN:
     ///< Keyboard focus left view, a #PuglFocusEvent
     case PUGL_FOCUS_OUT:
-        pData->onPuglFocus(event->type == PUGL_FOCUS_IN,
-                           static_cast<CrossingMode>(event->focus.mode));
+        pData->onPuglFocus(event->type == PUGL_FOCUS_IN, static_cast<CrossingMode>(event->focus.mode));
         break;
 
     ///< Key pressed, a #PuglKeyEvent
@@ -1078,9 +1087,9 @@ PuglStatus Window::PrivateData::puglEventCallback(PuglView* const view, const Pu
 
     ///< Pointer entered view, a #PuglCrossingEvent
     case PUGL_POINTER_IN:
-        break;
     ///< Pointer left view, a #PuglCrossingEvent
     case PUGL_POINTER_OUT:
+        pData->onPuglCrossing(event->type == PUGL_POINTER_IN, static_cast<CrossingMode>(event->focus.mode));
         break;
 
     ///< Mouse button pressed, a #PuglButtonEvent
@@ -1180,7 +1189,7 @@ PuglStatus Window::PrivateData::puglEventCallback(PuglView* const view, const Pu
     ///< Data offered from clipboard, a #PuglDataOfferEvent
     case PUGL_DATA_OFFER:
         if (const uint32_t offerTypeId = pData->onClipboardDataOffer())
-            puglAcceptOffer(view, &event->offer, offerTypeId - 1);
+            puglAcceptOffer(view, &event->offer, offerTypeId - 1, PUGL_DATA_ACTION_COPY, 0, 0, 0, 0);
         break;
 
     ///< Data available from clipboard, a #PuglDataEvent
